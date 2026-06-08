@@ -9,6 +9,10 @@ class ConversationManager:
     def __init__(self):
         self.db = get_db()
         self._current_id: str = ""
+        # Auto-resume: retoma a conversa mais recente
+        convs = self.db.list_conversations()
+        if convs:
+            self._current_id = convs[0][0]  # Mais recente (ordenado por created_at DESC)
 
     def current_id(self) -> str:
         return self._current_id

@@ -94,7 +94,8 @@ BROWSER_NAMES = ["chromium", "firefox", "webkit"]
 
 
 def stream_to_terminal(chunk: str):
-    sys.stdout.write(chunk)
+    from app.context.syntax_highlight import highlight_response
+    sys.stdout.write(highlight_response(chunk))
     sys.stdout.flush()
 
 
@@ -315,8 +316,9 @@ def check_all_models(ai_provider):
 @click.option("--visual", is_flag=True, default=None, help="Navegador visível")
 @click.option("--profile", default=None, help="Perfil Chrome: 'local' (usa seu Chrome) ou caminho")
 @click.option("--agent", "agent_name", default=None, help="Iniciar com agente salvo (nome ou id)")
+@click.option("--plan", "plan_mode", is_flag=True, help="Modo plan: mostra sem executar")
 @click.option("--check", is_flag=True, help="Verificar todos os modelos ao iniciar")
-def main(path, model, yes, browser, visual, profile, agent_name, check):
+def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, check):
     # Carrega config salva, flags CLI sobrescrevem
     saved = load_config()
     model = model or saved["model"]
@@ -385,6 +387,13 @@ def main(path, model, yes, browser, visual, profile, agent_name, check):
             click.secho(f"  ⚠️  Agente '{agent_name}' não encontrado. Usando padrão.", fg="yellow")
 
     agent = AutoDevAgent(ai_provider=ai_provider, project_path=path, auto_approve=auto_approve, custom_prompt=custom_prompt)
+
+    # Mostra conversa retomada
+    conv_title = agent.conversations.current_title()
+    if conv_title:
+        msgs = agent.conversations.db.get_conversation_messages(agent.conversations.current_id())
+        if msgs:
+            click.secho(f"  💬 Retomando: {conv_title} ({len(msgs)} msgs)", fg="cyan")
 
     session = PromptSession(
         history=FileHistory(HISTORY_FILE),
@@ -826,7 +835,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, check):
         click.secho("\n─── Resposta ───", fg="blue")
         try:
             callback = stream_to_terminal if streaming else None
-            agent.execute_task(task, stream_callback=callback)
+            agent.execute_task(task, stream_callback=callback, plan_mode=plan_mode)
         except Exception as e:
             log_error(f"Erro na tarefa: {task}", exc=e)
             click.secho(f"\n❌ Erro: {e}", fg="red")

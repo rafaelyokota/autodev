@@ -11,6 +11,14 @@ from app.tools.mermaid import MermaidTool
 from app.tools.pandoc import PandocTool
 from app.mcp.registry import MCPManager
 from app.context.conversations import ConversationManager
+from app.context.codebase_map import generate_codebase_map
+from app.context.compaction import compact_context
+from app.context.rules import load_project_rules
+from app.context.rate_limit import is_rate_limited, get_fallback_model
+from app.context.diff_display import show_str_replace_diff
+from app.context.syntax_highlight import highlight_response
+from app.context.webhooks import notify
+from app.context.plugins import load_plugins
 from app.logger import log_user_input, log_ai_response, log_tool_execution, log_error
 
 
@@ -86,6 +94,10 @@ class AutoDevAgent:
             print(f"  🔌 MCP: {mcp_count} tools carregadas")
         for err in errors:
             print(f"  ⚠️  MCP {err}")
+        # Plugins (.autodev/tools/)
+        plugin_count = load_plugins(self.project_path, self.registry)
+        if plugin_count:
+            print(f"  🧩 Plugins: {plugin_count} tools carregadas")
 
     def get_system_prompt(self) -> str:
         base = SYSTEM_PROMPT.format(tools_spec=self.registry.all_specs())
@@ -93,11 +105,12 @@ class AutoDevAgent:
             return f"{self._custom_prompt}\n\n{base}"
         return base
 
-    def execute_task(self, task: str, stream_callback=None) -> str:
+    def execute_task(self, task: str, stream_callback=None, plan_mode: bool = False) -> str:
         """
         Executa tarefa com tool loop.
-        Snapshot APENAS quando IA solicita ações destrutivas.
+        plan_mode=True: apenas mostra o que faria sem executar.
         """
+        self._plan_mode = plan_mode
         self._current_snap = ""
         try:
             result = self._run_tool_loop(task, stream_callback)
@@ -106,11 +119,13 @@ class AutoDevAgent:
                 print(f"\n  ⚠️ Falha. Restaurando backup...")
                 self.backup.restore(self._current_snap)
                 print(f"  ↩️  Projeto restaurado")
+            notify(f"Falha: {task[:50]}", "error")
             raise
 
         if self._current_snap:
             self._commit_success(task)
             self.backup.cleanup(keep=10)
+        notify(f"Concluído: {task[:50]}", "success")
         return result
 
     def _run_tool_loop(self, task: str, stream_callback=None) -> str:
@@ -120,12 +135,13 @@ class AutoDevAgent:
         from app.utils import SimpleSpinner
         import time as _time
 
-        # Inclui contexto da conversa anterior (para continuidade ao trocar de IA)
+        # Inclui contexto da conversa anterior (com auto-compaction)
         conv_context = ""
         if self.conversations.current_id():
-            summary = self.conversations.get_context_summary(4000)
-            if summary:
-                conv_context = f"\n\nHISTÓRICO DA CONVERSA (contexto anterior):\n{summary}\n"
+            msgs = self.conversations.db.get_conversation_messages(self.conversations.current_id())
+            if msgs:
+                summary = compact_context(msgs)
+                conv_context = f"\n\nHISTÓRICO DA CONVERSA:\n{summary}\n"
 
         first_msg = f"{self.get_system_prompt()}\n\nCONTEXTO DO PROJETO:\n{context_header}{conv_context}\n\nTAREFA: {task}"
         t0 = _time.time()
@@ -133,6 +149,20 @@ class AutoDevAgent:
         response = self.ai.get_last_response()
         elapsed = _time.time()-t0
         print(f"\n  ⏱️  {elapsed:.1f}s")
+
+        # Rate-limit detection com fallback
+        if is_rate_limited(response):
+            from app.providers.web_provider import PROVIDER_CONFIGS
+            model_name = getattr(self.ai, 'model', '')
+            fallback = get_fallback_model(model_name, list(PROVIDER_CONFIGS.keys()))
+            if fallback:
+                print(f"  ⚠️  Rate-limit detectado em {model_name}. Trocando para {fallback}...")
+                try:
+                    self.ai.switch_model(fallback)
+                    self.ai.send_message(first_msg, stream_callback=stream_callback)
+                    response = self.ai.get_last_response()
+                except Exception:
+                    pass
 
         # Log
         model_name = getattr(self.ai, 'model', '')
@@ -173,6 +203,17 @@ class AutoDevAgent:
                         results.append(f"[RESULT: {action_name}] Cancelado pelo usuário")
                         continue
 
+                # Mostra diff para str_replace
+                if action_name == "file_write" and params.get("command") == "str_replace":
+                    diff = show_str_replace_diff(params.get("path", ""), params.get("old_str", ""), params.get("new_str", ""))
+                    print(f"\n{diff}")
+
+                # Plan mode: mostra mas não executa
+                if self._plan_mode:
+                    results.append(f"[PLAN: {action_name}] Seria executado com: {params}")
+                    print(f"  📋 [PLAN] {action_name} — não executado")
+                    continue
+
                 result = tool.execute(**params)
                 if len(result) > 5000:
                     result = result[:5000] + "\n...(truncado)"
@@ -199,7 +240,19 @@ class AutoDevAgent:
                 rel = os.path.relpath(os.path.join(root, f), self.project_path)
                 files.append(rel)
         tree = "\n".join(sorted(files)[:200])
-        return f"Arquivos no projeto ({len(files)} total):\n{tree}"
+        parts = [f"Arquivos no projeto ({len(files)} total):\n{tree}"]
+
+        # Mapa de símbolos AST
+        cmap = generate_codebase_map(self.project_path)
+        if cmap:
+            parts.append(cmap)
+
+        # Regras do projeto
+        rules = load_project_rules(self.project_path)
+        if rules:
+            parts.append(rules)
+
+        return "\n\n".join(parts)
 
     def _parse_actions(self, text: str) -> list[tuple[str, dict]]:
         pattern = r'\[ACTION:\s*(\w+)\](.*?)\[/ACTION\]'
