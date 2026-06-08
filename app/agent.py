@@ -1,0 +1,242 @@
+import re
+import os
+from app.tools.base import ToolRegistry
+from app.tools.file_read import FileReadTool
+from app.tools.file_write import FileWriteTool
+from app.tools.shell import ShellTool
+from app.tools.search import SearchTool
+from app.tools.git import GitTool
+from app.tools.backup import BackupManager
+from app.tools.mermaid import MermaidTool
+from app.tools.pandoc import PandocTool
+from app.mcp.registry import MCPManager
+from app.context.conversations import ConversationManager
+from app.logger import log_user_input, log_ai_response, log_tool_execution, log_error
+
+
+SYSTEM_PROMPT = """Você é um agente CLI avançado para DevOps e Engenharia de Software.
+
+TOOLS DISPONÍVEIS:
+{tools_spec}
+
+QUANDO NÃO USAR TOOLS:
+- Saudações, cumprimentos, perguntas gerais → responda em texto normal, sem [ACTION:].
+- Se o usuário disser "ola", "oi", "tudo bem", etc → apenas cumprimente de volta.
+- Use tools APENAS quando o usuário pedir uma AÇÃO concreta no projeto (criar, editar, executar, buscar).
+
+FORMATO DE RESPOSTA:
+- Para executar ações, use blocos [ACTION:nome_da_tool] com parâmetros, um por linha:
+[ACTION: file_read]
+path: src/main.py
+[/ACTION]
+
+- Pode usar MÚLTIPLAS ações em sequência na mesma resposta.
+- Para respostas sem ação (explicações, cumprimentos, perguntas), escreva texto normal SEM blocos [ACTION:].
+- Parâmetros multi-linha: use |||CONTENT_START||| e |||CONTENT_END||| para delimitar:
+[ACTION: file_write]
+path: novo_arquivo.py
+command: create
+content: |||CONTENT_START|||
+import os
+
+def main():
+    print("hello")
+|||CONTENT_END|||
+[/ACTION]
+
+REGRAS:
+1. Sempre leia o arquivo antes de editar (use file_read).
+2. Para edições, prefira str_replace com old_str/new_str precisos.
+3. Após modificações, valide (rode testes ou verifique sintaxe).
+4. Seja conciso nas explicações. Ação > explicação.
+5. NÃO execute tools para mensagens casuais ou perguntas que não envolvam o projeto.
+"""
+
+DESTRUCTIVE_TOOLS = {"file_write", "shell", "git"}
+
+
+class AutoDevAgent:
+    def __init__(self, ai_provider, project_path: str, auto_approve: bool = False, custom_prompt: str = ""):
+        self.ai = ai_provider
+        self.project_path = project_path
+        self.auto_approve = auto_approve
+        self._custom_prompt = custom_prompt
+        self.registry = ToolRegistry()
+        self.backup = BackupManager(project_path)
+        self.mcp = MCPManager()
+        self.conversations = ConversationManager()
+        self._current_snap = ""
+        self._register_tools()
+        # Auto-cria conversa se não tem nenhuma ativa
+        if not self.conversations.current_id():
+            self.conversations.new()
+
+    def _register_tools(self):
+        self.registry.register(FileReadTool(self.project_path))
+        self.registry.register(FileWriteTool(self.project_path))
+        self.registry.register(ShellTool(self.project_path))
+        self.registry.register(SearchTool(self.project_path))
+        self.registry.register(GitTool(self.project_path))
+        self.registry.register(MermaidTool(self.project_path))
+        self.registry.register(PandocTool(self.project_path))
+        # Auto-discovery de tools MCP
+        errors = self.mcp.connect_all()
+        mcp_count = self.mcp.register_tools(self.registry)
+        if mcp_count:
+            print(f"  🔌 MCP: {mcp_count} tools carregadas")
+        for err in errors:
+            print(f"  ⚠️  MCP {err}")
+
+    def get_system_prompt(self) -> str:
+        base = SYSTEM_PROMPT.format(tools_spec=self.registry.all_specs())
+        if self._custom_prompt:
+            return f"{self._custom_prompt}\n\n{base}"
+        return base
+
+    def execute_task(self, task: str, stream_callback=None) -> str:
+        """
+        Executa tarefa com tool loop.
+        Snapshot APENAS quando IA solicita ações destrutivas.
+        """
+        self._current_snap = ""
+        try:
+            result = self._run_tool_loop(task, stream_callback)
+        except Exception:
+            if self._current_snap:
+                print(f"\n  ⚠️ Falha. Restaurando backup...")
+                self.backup.restore(self._current_snap)
+                print(f"  ↩️  Projeto restaurado")
+            raise
+
+        if self._current_snap:
+            self._commit_success(task)
+            self.backup.cleanup(keep=10)
+        return result
+
+    def _run_tool_loop(self, task: str, stream_callback=None) -> str:
+        max_iterations = 15
+        context_header = self._build_context()
+
+        from app.utils import SimpleSpinner
+        import time as _time
+
+        # Inclui contexto da conversa anterior (para continuidade ao trocar de IA)
+        conv_context = ""
+        if self.conversations.current_id():
+            summary = self.conversations.get_context_summary(4000)
+            if summary:
+                conv_context = f"\n\nHISTÓRICO DA CONVERSA (contexto anterior):\n{summary}\n"
+
+        first_msg = f"{self.get_system_prompt()}\n\nCONTEXTO DO PROJETO:\n{context_header}{conv_context}\n\nTAREFA: {task}"
+        t0 = _time.time()
+        self.ai.send_message(first_msg, stream_callback=stream_callback)
+        response = self.ai.get_last_response()
+        elapsed = _time.time()-t0
+        print(f"\n  ⏱️  {elapsed:.1f}s")
+
+        # Log
+        model_name = getattr(self.ai, 'model', '')
+        log_user_input(task, model_name)
+        log_ai_response(response, model_name, elapsed)
+
+        # Registra na conversa
+        self.conversations.add_message("user", task, model_name)
+        self.conversations.add_message("assistant", response, model_name)
+
+        for iteration in range(max_iterations):
+            actions = self._parse_actions(response)
+
+            if not actions:
+                return response
+
+            # Snapshot na primeira vez que uma ação destrutiva aparece
+            has_destructive = any(name in DESTRUCTIVE_TOOLS for name, _ in actions)
+            if has_destructive and not self._current_snap:
+                self._current_snap = self.backup.snapshot(label=task[:20])
+                print(f"  📸 Backup criado: {self._current_snap}")
+
+            # Executa ações
+            results = []
+            for action_name, params in actions:
+                tool = self.registry.get(action_name)
+                if not tool:
+                    results.append(f"[RESULT: {action_name}] ERRO: tool '{action_name}' não existe")
+                    continue
+
+                if not self.auto_approve and action_name in DESTRUCTIVE_TOOLS:
+                    print(f"\n⚠️  Tool: {action_name}")
+                    for k, v in params.items():
+                        display = v[:100] + "..." if len(v) > 100 else v
+                        print(f"   {k}: {display}")
+                    confirm = input("  Executar? (s/n): ")
+                    if confirm.lower() != "s":
+                        results.append(f"[RESULT: {action_name}] Cancelado pelo usuário")
+                        continue
+
+                result = tool.execute(**params)
+                if len(result) > 5000:
+                    result = result[:5000] + "\n...(truncado)"
+                results.append(f"[RESULT: {action_name}]\n{result}\n[/RESULT]")
+                log_tool_execution(action_name, params, result)
+                print(f"  ✅ {action_name} executado")
+
+            feedback = "\n\n".join(results)
+            t1 = _time.time()
+            self.ai.send_message(feedback, stream_callback=stream_callback)
+            response = self.ai.get_last_response()
+            print(f"\n  ⏱️  {_time.time()-t1:.1f}s")
+
+        return response
+
+    def _strip_actions(self, text: str) -> str:
+        return re.sub(r'\[ACTION:\s*\w+\].*?\[/ACTION\]', '', text, flags=re.DOTALL).strip()
+
+    def _build_context(self) -> str:
+        files = []
+        for root, dirs, filenames in os.walk(self.project_path):
+            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules", ".venv", ".autodev_backups")]
+            for f in filenames:
+                rel = os.path.relpath(os.path.join(root, f), self.project_path)
+                files.append(rel)
+        tree = "\n".join(sorted(files)[:200])
+        return f"Arquivos no projeto ({len(files)} total):\n{tree}"
+
+    def _parse_actions(self, text: str) -> list[tuple[str, dict]]:
+        pattern = r'\[ACTION:\s*(\w+)\](.*?)\[/ACTION\]'
+        matches = re.findall(pattern, text, re.DOTALL)
+        return [(name, self._parse_params(body.strip())) for name, body in matches]
+
+    def _parse_params(self, body: str) -> dict:
+        params = {}
+        multiline_pattern = r'(\w+):\s*\|\|\|CONTENT_START\|\|\|(.*?)\|\|\|CONTENT_END\|\|\|'
+        for match in re.finditer(multiline_pattern, body, re.DOTALL):
+            params[match.group(1)] = match.group(2).strip()
+
+        clean_body = re.sub(multiline_pattern, '', body, flags=re.DOTALL)
+
+        for line in clean_body.strip().split("\n"):
+            line = line.strip()
+            if ":" in line:
+                key, _, value = line.partition(":")
+                key = key.strip()
+                value = value.strip()
+                if key and key not in params:
+                    params[key] = value
+        return params
+
+    def _commit_success(self, task: str):
+        import subprocess
+        try:
+            result = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=self.project_path, capture_output=True, text=True,
+            )
+            if result.stdout.strip():
+                subprocess.run(["git", "add", "."], cwd=self.project_path, check=True)
+                subprocess.run(
+                    ["git", "commit", "-m", f"autodev: {task[:50]}"],
+                    cwd=self.project_path, check=True,
+                )
+                print(f"  📦 Commit: {task[:50]}")
+        except Exception:
+            pass

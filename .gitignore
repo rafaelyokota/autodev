@@ -1,0 +1,21 @@
+Ambientes virtuais e dependências
+
+venv/
+.venv/
+pycache/
+*.pyc
+
+Configurações locais e segredos
+
+.env
+
+Backups locais e logs
+
+.autodev_backups/
+*.log
+logs/
+
+IDEs
+
+.vscode/
+.idea/

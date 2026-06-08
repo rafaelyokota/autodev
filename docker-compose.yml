@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  autodev:
+    build: .
+    container_name: autodev_cli
+    volumes:
+      # Código do AutoDev-CLI
+      - .:/app
+      
+      # Projeto alvo
+      - ${PROJECT_PATH}:/workspace
+      
+      # Perfil do Chrome (mantém logins)
+      - ${CHROME_USER_DATA_DIR}:/chrome-profile
+      
+      # Docker socket (para comandos docker dentro do agente)
+      - /var/run/docker.sock:/var/run/docker.sock
+
+      # X11 — permite abrir janela do browser no host
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    environment:
+      - DEFAULT_PROVIDER=${DEFAULT_PROVIDER}
+      - AUTO_APPROVE=${AUTO_APPROVE}
+      - PYTHONPATH=/app
+      - DISPLAY=${DISPLAY}
+    stdin_open: true
+    tty: true
+    command: python /app/app/cli.py

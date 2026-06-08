@@ -1,0 +1,371 @@
+══════════════════════════════════════════════════════════════════════════════════
+                         AUTODEV-CLI v2.0 — MANUAL
+                    Agente CLI com IA via Browser (Multi-Modelo)
+══════════════════════════════════════════════════════════════════════════════════
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. VISÃO GERAL
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+AutoDev-CLI é um agente de linha de comando que se conecta a IAs (Gemini, 
+ChatGPT, Claude, DeepSeek, etc) via navegador automatizado. Não usa API keys — 
+aproveita sua sessão logada no browser.
+
+Funcionalidades:
+  • Multi-modelo (12 IAs) com troca em runtime
+  • Tool loop (ler, editar, executar, buscar, git — tudo em um turno)
+  • Streaming (resposta em tempo real)
+  • Backup automático com restore em falha
+  • Conversas persistentes com contexto transferível entre IAs
+  • Agentes personalizados com prompts específicos
+  • MCP (Model Context Protocol) para tools externas
+  • Menu interativo com autocomplete
+  • DuckDB para persistência
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+2. DEPENDÊNCIAS DO SISTEMA
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Obrigatórias:
+  • Python 3.10+
+  • Google Chrome ou Chromium instalado
+  • Node.js (para servidores MCP, opcional)
+  • Git
+
+Opcionais:
+  • pandoc (para conversão de documentos)
+  • mermaid-cli / mmdc (para gerar diagramas como imagem)
+  • xvfb (para modo visual dentro de containers)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+3. DEPENDÊNCIAS PYTHON (requirements.txt)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  click==8.1.7           → Framework de CLI
+  playwright==1.42.0     → Automação de browser
+  python-dotenv==1.0.1   → Variáveis de ambiente
+  prompt_toolkit==3.0.43 → REPL com autocomplete
+  nest_asyncio==1.6.0    → Compatibilidade async
+  duckdb==1.1.0          → Banco de dados local
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4. INSTALAÇÃO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+MÉTODO A — Instalação local (recomendado):
+
+  git clone <repo> autodev-cli
+  cd autodev-cli
+  ./install.sh
+
+  Isso cria o comando 'autodev' no sistema.
+
+MÉTODO B — Build binário ofuscado:
+
+  ./build.sh
+  sudo cp dist/autodev /usr/local/bin/
+
+MÉTODO C — Docker:
+
+  cp .env.example .env
+  # Edite .env com: PROJECT_PATH, CHROME_USER_DATA_DIR
+  docker compose build
+  docker compose run --rm autodev
+
+MÉTODO D — Manual (sem script):
+
+  pip install -r requirements.txt
+  playwright install chromium
+  export PYTHONPATH=$(pwd)
+  python app/cli.py
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+5. PRIMEIRO USO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  1. Inicie o CLI:
+     autodev --profile local --visual
+
+  2. O browser abrirá. Faça login na IA desejada (ex: Gemini).
+
+  3. Volte ao terminal e comece a usar:
+     ▶ crie um endpoint REST para usuários
+
+  O login fica salvo no perfil do Chrome. Na próxima vez não precisa logar.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+6. FLAGS DE INICIALIZAÇÃO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  autodev [OPÇÕES]
+
+  --path CAMINHO       Diretório do projeto (default: /workspace ou .)
+  --model MODELO       IA inicial (gemini, chatgpt, claude, deepseek, etc)
+  --browser BROWSER    Navegador (chromium, firefox, webkit)
+  --visual             Abre browser com janela visível
+  --profile PERFIL     "local" = Chrome do host, ou caminho customizado
+  --agent NOME         Inicia com agente salvo
+  --yes                Auto-aprova todos os comandos
+  --check              Verifica todos os modelos ao iniciar
+  --help               Mostra ajuda
+
+Exemplos:
+  autodev --model chatgpt --path ~/meu-projeto
+  autodev --agent devops_expert --visual
+  autodev --profile local --check
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+7. COMANDOS INTERNOS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Navegação e info:
+  /menu            Exibir todos os comandos
+  /help            Mesma coisa que /menu
+  /status          Info da sessão (modelo, browser, backups)
+  /clear           Limpar tela
+
+Modelos e IAs:
+  /modelo          Trocar modelo de IA (com busca)
+  /browser         Trocar navegador
+  /visual          Toggle modo visual (janela visível)
+  /perfil          Trocar perfil Chrome (local/container)
+  /login           Logar em um provider (abre browser)
+  /checar          Verificar status de todos os modelos
+  /assistente      Menu de assistentes por categoria
+
+Agentes:
+  /agente list     Listar agentes salvos
+  /agente criar    Criar novo agente personalizado
+  /agente usar     Ativar um agente
+  /agente apagar   Remover agente
+  /agente padrao   Voltar ao agente padrão
+
+Conversas:
+  /conversa list            Listar todas
+  /conversa nova [título]   Criar nova
+  /conversa trocar          Trocar para outra
+  /conversa renomear [nome] Renomear ativa
+  /conversa apagar          Apagar
+
+Ferramentas:
+  /mcp list        Listar servidores MCP e tools
+  /mcp presets     Ver presets disponíveis
+  /mcp install X   Instalar preset
+  /mcp add N C A   Adicionar servidor manual
+  /mcp remove X    Remover servidor
+  /mcp reload      Reconectar e carregar tools
+
+Configuração:
+  /streaming       Toggle streaming (resposta em tempo real)
+  /approve         Toggle auto-approve
+  /diagnostico     Auto-checagem completa
+
+Backup:
+  /undo            Restaurar último backup
+  /snapshots       Listar backups
+  /novo            Iniciar novo chat (reseta conversa no browser)
+
+Sair:
+  /exit            Encerrar (ou Ctrl+C)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+8. MODELOS DISPONÍVEIS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Chat / Código:
+  gemini         Google Gemini          gemini.google.com
+  chatgpt        ChatGPT                chatgpt.com
+  claude         Claude AI              claude.ai
+  deepseek       DeepSeek               chat.deepseek.com
+  copilot        Microsoft Copilot      copilot.microsoft.com
+  mistral        Mistral Le Chat        chat.mistral.ai
+  huggingchat    HuggingChat            huggingface.co/chat
+  you            You.com                you.com/chat
+  phind          Phind (Dev)            phind.com
+  perplexity     Perplexity AI          perplexity.ai
+  groq           Groq (Ultra Rápido)    groq.com
+
+Imagens:
+  bing_image     Bing Image (DALL-E 3)  bing.com/images/create
+  playground_ai  Playground AI          playground.com
+
+Slides:
+  gamma          Gamma (PPT)            gamma.app
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+9. TOOLS DO AGENTE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Tools locais (sempre ativas):
+  file_read      Lê arquivos (com offset/limit)
+  file_write     Cria/edita arquivos (create, str_replace, insert)
+  shell          Executa comandos bash (com timeout)
+  search         Grep no projeto
+  git            Operações git (status, diff, log, commit, branch)
+  mermaid        Gera diagramas (código mermaid → SVG/PNG)
+  pandoc         Converte documentos (markdown → PDF/DOCX/PPTX)
+
+Tools MCP (configuráveis):
+  mcp_github_*        GitHub (issues, PRs, repos)
+  mcp_filesystem_*    Sistema de arquivos avançado
+  mcp_postgres_*      PostgreSQL
+  mcp_sqlite_*        SQLite
+  mcp_puppeteer_*     Automação web
+  mcp_memory_*        Memória persistente
+  mcp_fetch_*         Fetch de URLs
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10. AGENTES PERSONALIZADOS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Crie agentes com personalidade, IA e comportamento específicos:
+
+  /agente criar
+    Nome: DevOps Expert
+    Descrição: Especialista em Docker, K8s, CI/CD
+    Modelo: chatgpt
+    Prompt: Você é especialista em DevOps. Priorize Docker e K8s.
+    Auto-approve: s
+
+Iniciar direto pela CLI:
+  autodev --agent devops_expert
+
+Cada agente salva:
+  • Nome e descrição
+  • Modelo de IA preferido (troca automaticamente)
+  • System prompt customizado
+  • Auto-approve
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+11. CONVERSAS E CONTEXTO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+• Cada mensagem é salva no DuckDB com modelo usado e timestamp
+• Ao trocar de IA (/modelo), o contexto da conversa é enviado para a nova IA
+• Pode ter múltiplas conversas e trocar entre elas
+• Conversas persistem entre sessões
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+12. BACKUP E SEGURANÇA
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+• Snapshot automático ANTES de ações destrutivas (file_write, shell, git)
+• Restore automático se a execução falhar
+• Git commit SÓ após sucesso completo
+• /undo restaura o último estado
+• Aprovação manual para comandos destrutivos (desliga com --yes ou /approve)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+13. MCP (MODEL CONTEXT PROTOCOL)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Adiciona tools externas ao agente via servidores MCP.
+
+Instalar preset:
+  /mcp presets         → ver disponíveis
+  /mcp install github  → instala (pede GITHUB_TOKEN)
+  /mcp reload          → conecta e carrega tools
+
+Manual:
+  /mcp add meu_server npx -y @meu/server-mcp
+
+As tools MCP ficam disponíveis para qualquer IA ativa.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+14. DIAGNÓSTICO E TROUBLESHOOTING
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Problema: "Input não encontrado"
+  → Seletores CSS desatualizados. Use /diagnostico ou:
+    docker compose run --rm autodev python /app/tests/inspect_selectors.py --model X --visual
+
+Problema: "Pede login"
+  → Use /login para autenticar no browser
+  → Ou inicie com: autodev --visual --profile local
+
+Problema: "Profile in use"
+  → Feche o Chrome antes de usar com --profile local
+
+Problema: Resposta demora
+  → Polling otimizado (300ms). Se o site mudar o botão "Stop", 
+    atualize seletores em app/providers/web_provider.py
+
+Verificação completa:
+  /diagnostico     → checa browser, seletores, login, tools
+  /checar          → testa todos os modelos
+
+Testes unitários:
+  python run_tests.py
+
+Teste de providers (requer browser):
+  docker compose run --rm autodev python /app/tests/test_providers.py
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+15. ESTRUTURA DO PROJETO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  autodev-cli/
+  ├── app/
+  │   ├── cli.py              REPL principal
+  │   ├── agent.py            Orquestrador (tool loop)
+  │   ├── utils.py            Spinner animado
+  │   ├── diagnostics.py      Auto-checagem
+  │   ├── browser/
+  │   │   ├── engine.py       Lifecycle do Playwright
+  │   │   ├── extractor.py    Extração de resposta
+  │   │   └── streamer.py     Streaming via DOM
+  │   ├── providers/
+  │   │   ├── base.py         Interface
+  │   │   ├── web_provider.py Multi-provider (12 IAs)
+  │   │   └── gemini_web.py   Provider legado
+  │   ├── tools/
+  │   │   ├── base.py         Interface + Registry
+  │   │   ├── file_read.py    Leitura
+  │   │   ├── file_write.py   Escrita
+  │   │   ├── shell.py        Bash
+  │   │   ├── search.py       Grep
+  │   │   ├── git.py          Git
+  │   │   ├── mermaid.py      Diagramas
+  │   │   ├── pandoc.py       Conversão docs
+  │   │   └── backup.py       Snapshots
+  │   ├── mcp/
+  │   │   ├── config.py       Config de servidores
+  │   │   ├── client.py       Cliente JSON-RPC
+  │   │   └── registry.py     Bridge MCP → Tools
+  │   └── context/
+  │       ├── database.py     DuckDB storage
+  │       └── conversations.py Gerenciador de conversas
+  ├── tests/
+  │   ├── test_all.py         Testes unitários (21)
+  │   ├── test_providers.py   Teste de integração
+  │   └── inspect_selectors.py Inspeção de DOM
+  ├── build.sh               Build binário ofuscado
+  ├── install.sh             Instalação rápida
+  ├── run_tests.py           Runner de testes
+  ├── Dockerfile
+  ├── docker-compose.yml
+  ├── requirements.txt
+  └── manual.txt             Este arquivo
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+16. DOCKER
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Configuração (.env):
+  PROJECT_PATH=~/meu-projeto
+  CHROME_USER_DATA_DIR=~/.config/google-chrome
+  DEFAULT_PROVIDER=gemini
+  AUTO_APPROVE=false
+
+Comandos:
+  docker compose build
+  docker compose run --rm autodev
+  docker compose run --rm autodev python /app/app/cli.py --visual
+
+Para browser visível no host:
+  xhost +local:docker
+  # docker-compose.yml já monta /tmp/.X11-unix e DISPLAY
+
+══════════════════════════════════════════════════════════════════════════════════
+                              FIM DO MANUAL
+══════════════════════════════════════════════════════════════════════════════════
