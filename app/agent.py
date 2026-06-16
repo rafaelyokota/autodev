@@ -219,7 +219,8 @@ class AutoDevAgent:
                     result = result[:5000] + "\n...(truncado)"
                 results.append(f"[RESULT: {action_name}]\n{result}\n[/RESULT]")
                 log_tool_execution(action_name, params, result)
-                print(f"  ✅ {action_name} executado")
+                # Exibição rica como Kiro
+                self._print_tool_result(action_name, params, result)
 
             feedback = "\n\n".join(results)
             t1 = _time.time()
@@ -261,20 +262,50 @@ class AutoDevAgent:
 
     def _parse_params(self, body: str) -> dict:
         params = {}
+        # 1. Extrai blocos multi-linha delimitados explicitamente
         multiline_pattern = r'(\w+):\s*\|\|\|CONTENT_START\|\|\|(.*?)\|\|\|CONTENT_END\|\|\|'
         for match in re.finditer(multiline_pattern, body, re.DOTALL):
             params[match.group(1)] = match.group(2).strip()
 
         clean_body = re.sub(multiline_pattern, '', body, flags=re.DOTALL)
 
-        for line in clean_body.strip().split("\n"):
-            line = line.strip()
+        # 2. Parseia key: value, detectando conteúdo multi-linha implícito
+        # Se uma linha não parece ser "key: value" (key sem espaços), é continuação do último valor
+        known_keys = {"path", "command", "content", "old_str", "new_str", "offset", "limit",
+                      "pattern", "include", "timeout", "format", "output", "input", "extra_args",
+                      "message", "env"}
+        lines = clean_body.strip().split("\n")
+        current_key = ""
+        current_value_lines = []
+
+        for line in lines:
+            # Checa se é uma nova key: value
             if ":" in line:
+                potential_key = line.split(":", 1)[0].strip()
+                if potential_key in known_keys and potential_key not in params:
+                    # Salva key anterior
+                    if current_key and current_key not in params:
+                        params[current_key] = "\n".join(current_value_lines)
+                    # Nova key
+                    current_key = potential_key
+                    current_value_lines = [line.split(":", 1)[1].strip()]
+                    continue
+
+            # Continuação do valor anterior (preserva indentação original)
+            if current_key:
+                current_value_lines.append(line.rstrip())
+            elif ":" in line and not current_key:
+                # Primeira key encontrada (pode não estar em known_keys)
                 key, _, value = line.partition(":")
                 key = key.strip()
-                value = value.strip()
                 if key and key not in params:
-                    params[key] = value
+                    current_key = key
+                    current_value_lines = [value.strip()]
+
+        # Salva última key
+        if current_key and current_key not in params:
+            params[current_key] = "\n".join(current_value_lines)
+
         return params
 
     def _commit_success(self, task: str):
@@ -293,3 +324,38 @@ class AutoDevAgent:
                 print(f"  📦 Commit: {task[:50]}")
         except Exception:
             pass
+
+    def _print_tool_result(self, tool_name: str, params: dict, result: str):
+        """Exibe resultado de tool de forma rica (estilo Kiro TUI)."""
+        ICONS = {
+            "file_read": "📖", "file_write": "✏️", "shell": "💻",
+            "search": "🔍", "git": "📦", "mermaid": "📊", "pandoc": "📄",
+        }
+        icon = ICONS.get(tool_name, "⚡")
+
+        if tool_name == "file_read":
+            title = f"Ler {params.get('path', '')}"
+        elif tool_name == "file_write":
+            cmd = params.get("command", "")
+            title = f"{'Criar' if cmd == 'create' else 'Editar'} {params.get('path', '')}"
+        elif tool_name == "shell":
+            title = f"Executar: {params.get('command', '')[:40]}"
+        elif tool_name == "search":
+            title = f"Buscar: {params.get('pattern', '')}"
+        elif tool_name == "git":
+            title = f"Git {params.get('command', '')}"
+        else:
+            title = tool_name
+
+        is_error = result.startswith("ERRO")
+        status = "\033[31m✗\033[0m" if is_error else "\033[32m✓\033[0m"
+        print(f"  {status} {icon} {title}")
+
+        if is_error:
+            print(f"    \033[31m{result[:100]}\033[0m")
+        elif tool_name == "shell" and result.strip() and result.strip() != "(sem output)":
+            lines = result.strip().split("\n")
+            for line in lines[:3]:
+                print(f"    \033[90m{line[:80]}\033[0m")
+            if len(lines) > 3:
+                print(f"    \033[90m... +{len(lines)-3} linhas\033[0m")

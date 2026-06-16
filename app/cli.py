@@ -85,6 +85,8 @@ COMMANDS = {
     "/login": "Logar em um provider (abre browser visual)",
     "/mcp": "Gerenciar servidores MCP (listar/adicionar/remover)",
     "/help": "Ajuda rápida",
+    "/fila": "Ver/gerenciar fila de comandos",
+    "/exec": "Enfileirar comandos (separe com ;;)",
     "/exit": "Encerrar sessão",
 }
 
@@ -97,6 +99,10 @@ def stream_to_terminal(chunk: str):
     from app.context.syntax_highlight import highlight_response
     sys.stdout.write(highlight_response(chunk))
     sys.stdout.flush()
+
+
+# Referência global para TUI (set no main)
+_tui = None
 
 
 def print_banner(model, browser, visual, auto_approve):
@@ -128,7 +134,7 @@ def handle_model_switch(ai_provider, session):
         click.secho(f"  [{i:2}] {model:<14} {name}{cur}", fg="white")
 
     completer = WordCompleter(MODEL_NAMES + [str(i) for i in range(1, len(MODEL_NAMES)+1)])
-    choice = session.prompt(HTML("<ansicyan>  Modelo ou busca: </ansicyan>"), completer=completer).strip().lower()
+    choice = tui.session.prompt(HTML("<ansicyan>  Modelo ou busca: </ansicyan>"), completer=completer).strip().lower()
 
     # Busca por nome parcial
     new_model = None
@@ -171,7 +177,7 @@ def handle_model_switch(ai_provider, session):
 def handle_browser_switch(ai_provider, session):
     completer = WordCompleter(BROWSER_NAMES)
     click.secho(f"\n  Atual: {ai_provider.engine.browser_type}", fg="cyan")
-    choice = session.prompt(
+    choice = tui.session.prompt(
         HTML("<ansicyan>  Browser (chromium/firefox/webkit): </ansicyan>"),
         completer=completer,
     ).strip()
@@ -319,6 +325,10 @@ def check_all_models(ai_provider):
 @click.option("--plan", "plan_mode", is_flag=True, help="Modo plan: mostra sem executar")
 @click.option("--check", is_flag=True, help="Verificar todos os modelos ao iniciar")
 def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, check):
+    # TUI init
+    from app.tui import TUI
+    tui = TUI(history_file=HISTORY_FILE, completer=COMMAND_COMPLETER, project_path="/workspace")
+
     # Carrega config salva, flags CLI sobrescrevem
     saved = load_config()
     model = model or saved["model"]
@@ -395,19 +405,16 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
         if msgs:
             click.secho(f"  💬 Retomando: {conv_title} ({len(msgs)} msgs)", fg="cyan")
 
-    session = PromptSession(
-        history=FileHistory(HISTORY_FILE),
-        completer=COMMAND_COMPLETER,
-        style=PROMPT_STYLE,
-        complete_while_typing=True,
-    )
+    tui.update_status(agent="default", model=ai_provider.model, context_pct=0)
 
     while True:
         try:
-            task = session.prompt(HTML("<ansigreen><b>▶ </b></ansigreen>"))
+            task = tui.prompt()
         except (KeyboardInterrupt, EOFError):
             break
-        except Exception:
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
             break
 
         stripped = task.strip().lower()
@@ -420,12 +427,12 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
             elif stripped in ("/menu", "/help"):
                 show_menu()
             elif stripped == "/modelo":
-                handle_model_switch(ai_provider, session)
+                handle_model_switch(ai_provider, tui.session)
                 quick_check(ai_provider)
                 agent = AutoDevAgent(ai_provider=ai_provider, project_path=path, auto_approve=auto_approve)
                 save_config(ai_provider.model, ai_provider.engine.browser_type, ai_provider.engine.headless, auto_approve, streaming, chrome_profile)
             elif stripped == "/browser":
-                handle_browser_switch(ai_provider, session)
+                handle_browser_switch(ai_provider, tui.session)
                 agent = AutoDevAgent(ai_provider=ai_provider, project_path=path, auto_approve=auto_approve)
                 save_config(ai_provider.model, ai_provider.engine.browser_type, ai_provider.engine.headless, auto_approve, streaming, chrome_profile)
             elif stripped == "/visual":
@@ -470,7 +477,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                 click.secho("  └──────────────────────────────────────┘", fg="magenta")
 
                 completer = WordCompleter([str(i) for i in range(1, len(cat_keys)+1)] + cat_keys)
-                choice = session.prompt(HTML("<ansicyan>  Categoria ou número: </ansicyan>"), completer=completer).strip().lower()
+                choice = tui.session.prompt(HTML("<ansicyan>  Categoria ou número: </ansicyan>"), completer=completer).strip().lower()
 
                 selected_cat = None
                 if choice.isdigit() and 1 <= int(choice) <= len(cat_keys):
@@ -485,7 +492,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                         click.secho(f"\n  {info['icon']}  {info['label']} — Providers:", fg="cyan")
                         for i, p in enumerate(providers, 1):
                             click.secho(f"    [{i}] {PROVIDER_CONFIGS[p]['name']} ({p})", fg="white")
-                        sub = session.prompt(HTML("<ansicyan>  Trocar para: </ansicyan>")).strip()
+                        sub = tui.session.prompt(HTML("<ansicyan>  Trocar para: </ansicyan>")).strip()
                         target = None
                         if sub.isdigit() and 1 <= int(sub) <= len(providers):
                             target = providers[int(sub) - 1]
@@ -542,13 +549,21 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                 streaming = not streaming
                 save_config(ai_provider.model, ai_provider.engine.browser_type, ai_provider.engine.headless, auto_approve, streaming, chrome_profile)
                 click.secho(f"  📡 Streaming: {'ativado' if streaming else 'desativado'}", fg="green")
+            elif stripped == "/fila":
+                tui.show_queue()
+            elif stripped == "/fila limpar":
+                tui.queue.clear()
+                click.secho("  ✅ Fila limpa", fg="green")
+            elif stripped.startswith("/exec "):
+                commands_str = task[6:]  # Remove "/exec "
+                tui.enqueue(commands_str)
             elif stripped.startswith("/perfil"):
                 click.secho(f"\n  Perfil atual: {chrome_profile or 'container (/chrome-profile)'}", fg="cyan")
                 click.secho("  Opções:", fg="white")
                 click.secho("    [1] container — perfil isolado no Docker", fg="white")
                 click.secho("    [2] local     — usa seu Chrome do host (todos os logins)", fg="white")
                 click.secho("    [3] custom    — caminho personalizado", fg="white")
-                choice = session.prompt(HTML("<ansicyan>  Escolha: </ansicyan>")).strip()
+                choice = tui.session.prompt(HTML("<ansicyan>  Escolha: </ansicyan>")).strip()
                 if choice == "1":
                     chrome_profile = ""
                     click.secho("  ✅ Perfil: container", fg="green")
@@ -556,7 +571,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                     chrome_profile = "local"
                     click.secho("  ✅ Perfil: Chrome local do host", fg="green")
                 elif choice == "3":
-                    chrome_profile = session.prompt(HTML("<ansicyan>  Caminho: </ansicyan>")).strip()
+                    chrome_profile = tui.session.prompt(HTML("<ansicyan>  Caminho: </ansicyan>")).strip()
                     click.secho(f"  ✅ Perfil: {chrome_profile}", fg="green")
                 else:
                     click.secho("  ❌ Inválido", fg="red")
@@ -602,7 +617,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                     else:
                         for i, (cid, title, count) in enumerate(convs[:15], 1):
                             click.secho(f"    [{i}] {title} ({count} msgs)", fg="white")
-                        choice = session.prompt(HTML("<ansicyan>  Número: </ansicyan>")).strip()
+                        choice = tui.session.prompt(HTML("<ansicyan>  Número: </ansicyan>")).strip()
                         if choice.isdigit() and 1 <= int(choice) <= len(convs):
                             target_id = convs[int(choice)-1][0]
                             if agent.conversations.switch(target_id):
@@ -612,7 +627,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                 elif subcmd == "renomear":
                     cur_id = agent.conversations.current_id()
                     if cur_id:
-                        new_title = parts[2] if len(parts) > 2 else session.prompt(HTML("<ansicyan>  Novo título: </ansicyan>")).strip()
+                        new_title = parts[2] if len(parts) > 2 else tui.session.prompt(HTML("<ansicyan>  Novo título: </ansicyan>")).strip()
                         agent.conversations.rename(cur_id, new_title)
                         click.secho(f"  ✅ Renomeada: {new_title}", fg="green")
 
@@ -620,7 +635,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                     convs = agent.conversations.list_all()
                     for i, (cid, title, count) in enumerate(convs[:15], 1):
                         click.secho(f"    [{i}] {title}", fg="white")
-                    choice = session.prompt(HTML("<ansicyan>  Apagar qual? </ansicyan>")).strip()
+                    choice = tui.session.prompt(HTML("<ansicyan>  Apagar qual? </ansicyan>")).strip()
                     if choice.isdigit() and 1 <= int(choice) <= len(convs):
                         agent.conversations.delete(convs[int(choice)-1][0])
                         click.secho("  ✅ Apagada", fg="green")
@@ -650,19 +665,19 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
 
                 elif subcmd == "criar":
                     click.secho("\n  🤖 Criar novo agente:", fg="cyan")
-                    name = session.prompt(HTML("<ansicyan>  Nome: </ansicyan>")).strip()
+                    name = tui.session.prompt(HTML("<ansicyan>  Nome: </ansicyan>")).strip()
                     if not name:
                         click.secho("  ❌ Nome obrigatório", fg="red")
                     else:
-                        desc = session.prompt(HTML("<ansicyan>  Descrição: </ansicyan>")).strip()
+                        desc = tui.session.prompt(HTML("<ansicyan>  Descrição: </ansicyan>")).strip()
                         click.secho(f"  IA padrão (atual: {ai_provider.model}):", fg="white")
-                        model_choice = session.prompt(HTML("<ansicyan>  Modelo [{model}]: </ansicyan>".format(model=ai_provider.model)),
+                        model_choice = tui.session.prompt(HTML("<ansicyan>  Modelo [{model}]: </ansicyan>".format(model=ai_provider.model)),
                                                       completer=WordCompleter(MODEL_NAMES)).strip()
                         agent_model = model_choice if model_choice in MODEL_NAMES else ai_provider.model
                         click.secho("  System prompt (instruções específicas do agente):", fg="white")
                         click.secho("  (Enter vazio = usar prompt padrão)", fg="white")
-                        prompt_text = session.prompt(HTML("<ansicyan>  Prompt: </ansicyan>")).strip()
-                        approve = session.prompt(HTML("<ansicyan>  Auto-approve? (s/n) [n]: </ansicyan>")).strip().lower() == "s"
+                        prompt_text = tui.session.prompt(HTML("<ansicyan>  Prompt: </ansicyan>")).strip()
+                        approve = tui.session.prompt(HTML("<ansicyan>  Auto-approve? (s/n) [n]: </ansicyan>")).strip().lower() == "s"
 
                         agent_id = name.lower().replace(" ", "_")
                         db.create_agent(agent_id, name, desc, agent_model, prompt_text, [], approve)
@@ -675,7 +690,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                     else:
                         for i, a in enumerate(agents_list, 1):
                             click.secho(f"    [{i}] {a['name']} (IA: {a['model']})", fg="white")
-                        choice = session.prompt(HTML("<ansicyan>  Número: </ansicyan>")).strip()
+                        choice = tui.session.prompt(HTML("<ansicyan>  Número: </ansicyan>")).strip()
                         if choice.isdigit() and 1 <= int(choice) <= len(agents_list):
                             selected = db.get_agent(agents_list[int(choice)-1]["id"])
                             if selected:
@@ -701,7 +716,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                     agents_list = db.list_agents()
                     for i, a in enumerate(agents_list, 1):
                         click.secho(f"    [{i}] {a['name']}", fg="white")
-                    choice = session.prompt(HTML("<ansicyan>  Apagar qual? </ansicyan>")).strip()
+                    choice = tui.session.prompt(HTML("<ansicyan>  Apagar qual? </ansicyan>")).strip()
                     if choice.isdigit() and 1 <= int(choice) <= len(agents_list):
                         db.delete_agent(agents_list[int(choice)-1]["id"])
                         click.secho("  ✅ Apagado", fg="green")
@@ -725,7 +740,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                 for i, m in enumerate(MODEL_NAMES, 1):
                     click.secho(f"  [{i}] {m:<12} {PROVIDER_CONFIGS[m]['name']}", fg="white")
                 completer = WordCompleter(MODEL_NAMES + [str(i) for i in range(1, len(MODEL_NAMES)+1)])
-                choice = session.prompt(HTML("<ansicyan>  Provider: </ansicyan>"), completer=completer).strip()
+                choice = tui.session.prompt(HTML("<ansicyan>  Provider: </ansicyan>"), completer=completer).strip()
                 login_model = None
                 if choice.isdigit() and 1 <= int(choice) <= len(MODEL_NAMES):
                     login_model = MODEL_NAMES[int(choice) - 1]
@@ -789,7 +804,7 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
                         env_overrides = {}
                         for key, default in env_vars.items():
                             if not default:
-                                val = session.prompt(HTML(f"<ansicyan>  {key}: </ansicyan>")).strip()
+                                val = tui.session.prompt(HTML(f"<ansicyan>  {key}: </ansicyan>")).strip()
                                 if val:
                                     env_overrides[key] = val
                         add_from_preset(preset_name, env_overrides)
@@ -832,14 +847,36 @@ def main(path, model, yes, browser, visual, profile, agent_name, plan_mode, chec
         if stripped in ("sair", "exit", "quit"):
             break
 
-        click.secho("\n─── Resposta ───", fg="blue")
+        # Resolve @arquivo — injeta conteúdo do arquivo no prompt
+        import re as _re
+        at_matches = _re.findall(r'@([\w./\-]+)', task)
+        if at_matches:
+            context_parts = []
+            for ref in at_matches:
+                filepath = os.path.join(path, ref)
+                if os.path.isfile(filepath):
+                    try:
+                        with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+                            content = f.read()[:3000]
+                        context_parts.append(f"[Conteúdo de {ref}]:\n{content}")
+                        task = task.replace(f"@{ref}", ref)
+                    except Exception:
+                        pass
+            if context_parts:
+                task = task + "\n\nCONTEXTO ANEXADO:\n" + "\n---\n".join(context_parts)
+
+        click.secho("─── Resposta ───", fg="blue")
         try:
             callback = stream_to_terminal if streaming else None
             agent.execute_task(task, stream_callback=callback, plan_mode=plan_mode)
         except Exception as e:
             log_error(f"Erro na tarefa: {task}", exc=e)
             click.secho(f"\n❌ Erro: {e}", fg="red")
-        click.secho("\n────────────────\n", fg="blue")
+        # Atualiza status bar
+        msgs = agent.conversations.db.get_conversation_messages(agent.conversations.current_id()) if agent.conversations.current_id() else []
+        context_chars = sum(len(m.get("content", "")) for m in msgs)
+        tui.update_status(model=ai_provider.model, context_pct=min(100, int(context_chars / 80)))
+        click.secho("────────────────", fg="blue")
 
     click.secho("👋 Encerrando...", fg="cyan")
     import warnings

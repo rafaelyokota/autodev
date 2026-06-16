@@ -8,7 +8,17 @@ DB_PATH = None  # Definido em runtime
 
 
 def _get_db_path():
-    return os.environ.get("AUTODEV_DB", "/chrome-profile/.autodev.duckdb")
+    path = os.environ.get("AUTODEV_DB", "")
+    if path:
+        return path
+    # Usa /app/.data dentro do container, ou ~/.autodev/ no host
+    for candidate in ["/app/.data", os.path.expanduser("~/.autodev")]:
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            return os.path.join(candidate, "autodev.duckdb")
+        except OSError:
+            continue
+    return "/tmp/autodev.duckdb"
 
 
 class Database:
@@ -17,7 +27,20 @@ class Database:
     def __init__(self):
         path = _get_db_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.conn = duckdb.connect(path)
+        # Remove lock files que podem travar em volumes Docker
+        for suffix in [".wal", ".tmp", ".lock"]:
+            try:
+                os.remove(path + suffix)
+            except OSError:
+                pass
+        try:
+            # Tenta abrir normalmente
+            self.conn = duckdb.connect(path)
+        except Exception:
+            # Fallback: abre em /tmp (dentro do container, sem problema de lock)
+            import tempfile
+            fallback_path = os.path.join(tempfile.gettempdir(), "autodev.duckdb")
+            self.conn = duckdb.connect(fallback_path)
         self._init_tables()
 
     def _init_tables(self):
